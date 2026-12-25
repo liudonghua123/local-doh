@@ -81,6 +81,47 @@ func (s *Stats) IncError() {
 	s.mu.Unlock()
 }
 
+// Subscribe returns a channel receiving query log entries
+// as they are recorded, polled every interval. On
+// subscribe the entries already present in the recent
+// window (up to lastMax) are replayed first, so log-mode
+// consumers see history immediately.
+//
+// The cursor is an absolute index over all recorded
+// entries; Stats.total doubles as the append counter, so
+// trimming of s.last is handled by clamping the cursor to
+// the oldest retained entry. The channel is buffered;
+// when the consumer falls behind, entries are dropped
+// rather than blocking Record. The channel is never
+// closed — the ticker goroutine lives for the process
+// lifetime.
+func (s *Stats) Subscribe(interval time.Duration) <-chan QueryLog {
+	ch := make(chan QueryLog, 128)
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		var cursor uint64 // absolute index of the next entry to push
+		for range t.C {
+			s.mu.Lock()
+			total := s.total
+			oldest := total - uint64(len(s.last))
+			if cursor < oldest {
+				cursor = oldest
+			}
+			for i := cursor; i < total; i++ {
+				q := s.last[i-oldest]
+				select {
+				case ch <- q:
+				default:
+				}
+			}
+			cursor = total
+			s.mu.Unlock()
+		}
+	}()
+	return ch
+}
+
 // Snapshot returns a copy of the current counters.
 func (s *Stats) Snapshot() StatsSnapshot {
 	s.mu.Lock()
