@@ -20,13 +20,15 @@ type Pipeline struct {
 	def    upstream.Upstream
 	stats  *Stats
 
-	// Proto is the listener protocol recorded in stats
-	// (e.g. "doh", "dot", "udp", "tcp"). It defaults to "udp".
-	// A single pipeline serves several listeners, so listeners
-	// go through HandleWithProto (via DNSHandler) instead of
-	// setting this directly; HandleWithProto swaps Proto for the
-	// duration of one call. Cache hits are always recorded with
-	// proto "cache".
+	// Proto is the default listener protocol recorded in
+	// stats (e.g. "doh", "dot", "udp", "tcp") for queries
+	// that go through Handle. It defaults to "udp" and is
+	// meant to be set once at construction time, not
+	// per query: listener handlers pass their protocol
+	// explicitly via the internal handle path (DNSHandler)
+	// instead of mutating this field, which avoids a
+	// concurrent write race on a shared pipeline. Cache
+	// hits are always recorded with proto "cache".
 	Proto string
 }
 
@@ -50,7 +52,19 @@ func (p *Pipeline) proto() string {
 // Handle processes a DNS query and returns the response.
 // It never returns an error: on failure it returns a SERVFAIL message.
 // A nil input (or one without questions) returns nil.
+// The protocol recorded in stats is Pipeline.Proto ("udp" when
+// unset); listeners that need per-request attribution call
+// DNSHandler, which threads the protocol explicitly.
 func (p *Pipeline) Handle(ctx context.Context, msg *dns.Msg) *dns.Msg {
+	return p.handle(ctx, msg, p.proto())
+}
+
+// handle is the real query path. proto is the listener
+// protocol label recorded in stats ("udp", "tcp", "dot",
+// "doh", or "cache" for cache-served answers); passing it as
+// a parameter keeps the shared Pipeline free of per-query
+// mutation.
+func (p *Pipeline) handle(ctx context.Context, msg *dns.Msg, proto string) *dns.Msg {
 	if msg == nil || len(msg.Question) == 0 {
 		return nil
 	}
@@ -87,7 +101,7 @@ func (p *Pipeline) Handle(ctx context.Context, msg *dns.Msg) *dns.Msg {
 	if err != nil || resp == nil {
 		resp = new(dns.Msg)
 		resp.SetRcode(msg, dns.RcodeServerFailure)
-		p.stats.Record(name, q.Qtype, route, p.proto(), false, false, time.Since(start))
+		p.stats.Record(name, q.Qtype, route, proto, false, false, time.Since(start))
 		p.stats.IncError()
 		return resp
 	}
@@ -95,24 +109,6 @@ func (p *Pipeline) Handle(ctx context.Context, msg *dns.Msg) *dns.Msg {
 	if p.cache != nil {
 		p.cache.Put(resp)
 	}
-	p.stats.Record(name, q.Qtype, route, p.proto(), matched, false, time.Since(start))
+	p.stats.Record(name, q.Qtype, route, proto, matched, false, time.Since(start))
 	return resp
-}
-
-// HandleWithProto processes a query as if it arrived on the
-// listener protocol proto ("udp", "tcp", "dot", "doh"),
-// regardless of which listener is actually serving. It
-// temporarily swaps Pipeline.Proto, so a single pipeline can
-// back all four listeners while stats keep per-protocol
-// attribution. Listener handlers (DNSHandler) use this;
-// direct callers that don't care about proto keep using
-// Handle.
-func (p *Pipeline) HandleWithProto(ctx context.Context, msg *dns.Msg, proto string) *dns.Msg {
-	if proto == "" {
-		return p.Handle(ctx, msg)
-	}
-	saved := p.Proto
-	p.Proto = proto
-	defer func() { p.Proto = saved }()
-	return p.Handle(ctx, msg)
 }

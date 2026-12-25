@@ -9,14 +9,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/miekg/dns"
 
-	"local-doh/internal/cache"
 	"local-doh/internal/config"
 	"local-doh/internal/routing"
 	"local-doh/internal/upstream"
@@ -257,8 +258,12 @@ func TestBuildPipelineDisabledCache(t *testing.T) {
 	p.def = def
 	m := new(dns.Msg)
 	m.SetQuestion("nocache.example.", dns.TypeA)
-	p.HandleWithProto(context.Background(), m, "udp")
-	p.HandleWithProto(context.Background(), m, "udp")
+	h := DNSHandler(p, "udp")
+	for i := 0; i < 2; i++ {
+		rw := &testResponseWriter{msg: make(chan *dns.Msg, 1)}
+		h.ServeDNS(rw, m)
+		<-rw.msg
+	}
 	if len(def.queries) != 2 {
 		t.Fatalf("upstream queries = %d, want 2 (cache disabled)", len(def.queries))
 	}
@@ -313,32 +318,90 @@ func TestBuildPipelineNilConfig(t *testing.T) {
 	}
 }
 
-func TestHandleWithProtoSwapsAndRestores(t *testing.T) {
+func TestDNSHandlerProtoAttribution(t *testing.T) {
+	// DNSHandler threads proto as a per-call parameter; two
+	// handlers over the same pipeline must attribute their own
+	// protocol without any shared-field mutation (no data race).
+	def := &mockUp{rcode: dns.RcodeSuccess}
+	p := newPipeline(t, nil, def)
+
+	udpHandler := DNSHandler(p, "udp")
+	dotHandler := DNSHandler(p, "dot")
+
+	serve := func(h dns.HandlerFunc, name string) {
+		t.Helper()
+		m := new(dns.Msg)
+		m.SetQuestion(name, dns.TypeA)
+		m.Id = 7
+		rw := &testResponseWriter{msg: make(chan *dns.Msg, 1)}
+		h.ServeDNS(rw, m)
+		if resp := <-rw.msg; resp == nil {
+			t.Fatalf("%s: no response", name)
+		}
+	}
+
+	serve(udpHandler, "a.example.")
+	serve(dotHandler, "b.example.")
+	// Interleave and run some concurrently to shake out races
+	// (build with -race to actually detect them). Each query
+	// uses a unique name so the cache never serves one (cache
+	// hits record proto "cache" by design).
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		n1 := fmt.Sprintf("c%d.example.", i)
+		n2 := fmt.Sprintf("d%d.example.", i)
+		wg.Add(2)
+		go func(n string) { defer wg.Done(); serve(udpHandler, n) }(n1)
+		go func(n string) { defer wg.Done(); serve(dotHandler, n) }(n2)
+	}
+	wg.Wait()
+
+	snap := p.Stats().Snapshot()
+	if snap.Total != 42 {
+		t.Fatalf("total = %d, want 42", snap.Total)
+	}
+	var udpCount, dotCount int
+	for _, q := range snap.LastQueries {
+		switch q.Proto {
+		case "udp":
+			udpCount++
+		case "dot":
+			dotCount++
+		default:
+			t.Fatalf("unexpected proto %q in %+v", q.Proto, q)
+		}
+	}
+	if udpCount == 0 || dotCount == 0 {
+		t.Fatalf("udp=%d dot=%d, want both attributed", udpCount, dotCount)
+	}
+	// The shared field must never have been touched.
+	if p.Proto != "" {
+		t.Fatalf("Proto = %q, want untouched empty", p.Proto)
+	}
+}
+
+func TestHandleFallsBackToPipelineProto(t *testing.T) {
+	// Handle uses Pipeline.Proto ("udp" default) for attribution.
 	def := &mockUp{rcode: dns.RcodeSuccess}
 	p := newPipeline(t, nil, def)
 	m := new(dns.Msg)
-	m.SetQuestion("proto.example.", dns.TypeA)
-	p.HandleWithProto(context.Background(), m, "dot")
+	m.SetQuestion("fallback.example.", dns.TypeA)
+	p.Handle(context.Background(), m)
 	snap := p.Stats().Snapshot()
-	if len(snap.LastQueries) != 1 || snap.LastQueries[0].Proto != "dot" {
-		t.Fatalf("proto = %+v, want dot", snap.LastQueries)
+	if len(snap.LastQueries) != 1 || snap.LastQueries[0].Proto != "udp" {
+		t.Fatalf("proto = %+v, want udp", snap.LastQueries)
 	}
-	// HandleWithProto delegates to Handle, which uses p.proto()
-	// (falls back to "udp") — after restore an unset Proto
-	// must still record as "udp". A distinct name avoids the
-	// cache (first query answered from the mock).
+
+	// A pipeline constructed with an explicit Proto gets that
+	// label from Handle.
+	p2 := NewPipeline(mustRouter(t), nil, nil, def, NewStats())
+	p2.Proto = "doh"
 	m2 := new(dns.Msg)
-	m2.SetQuestion("proto2.example.", dns.TypeA)
-	p.Handle(context.Background(), m2)
-	snap = p.Stats().Snapshot()
-	if snap.LastQueries[1].Proto != "udp" {
-		t.Fatalf("proto after restore = %q, want udp", snap.LastQueries[1].Proto)
-	}
-	// Empty proto label must behave exactly like Handle.
-	p2 := NewPipeline(mustRouter(t), cache.New(8, 0), nil, def, NewStats())
-	p2.HandleWithProto(context.Background(), m, "")
-	if p2.Proto != "" {
-		t.Fatalf("Proto = %q, want untouched empty", p2.Proto)
+	m2.SetQuestion("doh.example.", dns.TypeA)
+	p2.Handle(context.Background(), m2)
+	snap = p2.Stats().Snapshot()
+	if snap.LastQueries[0].Proto != "doh" {
+		t.Fatalf("proto = %q, want doh", snap.LastQueries[0].Proto)
 	}
 }
 

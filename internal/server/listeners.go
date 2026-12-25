@@ -74,18 +74,18 @@ func BuildPipeline(cfg *config.Config) (*Pipeline, error) {
 	return NewPipeline(router, c, ups, def, NewStats()), nil
 }
 
-// DNSHandler wraps Pipeline.Handle into a dns.Handler labeled
-// with the given protocol ("udp", "tcp", "dot", "doh"). Because a
-// single Pipeline serves several listeners but Pipeline.Proto is
-// a single string field, the handler sets p.Proto around each
-// invocation via HandleWithProto. A nil Handle result is
+// DNSHandler wraps Pipeline.handle into a dns.Handler labeled
+// with the given protocol ("udp", "tcp", "dot", "doh"). The
+// protocol is threaded as an explicit per-call parameter, so a
+// single Pipeline can back several listeners concurrently
+// without any shared-field mutation. A nil Handle result is
 // answered with SERVFAIL and the query ID is always echoed back.
 func DNSHandler(p *Pipeline, proto string) dns.HandlerFunc {
 	return func(w dns.ResponseWriter, r *dns.Msg) {
 		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 		defer cancel()
 
-		resp := p.HandleWithProto(ctx, r, proto)
+		resp := p.handle(ctx, r, proto)
 		if resp == nil {
 			resp = new(dns.Msg)
 			resp.SetRcode(r, dns.RcodeServerFailure)
