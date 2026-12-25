@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ type mockUp struct {
 	rcode int
 	delay time.Duration
 
+	mu      sync.Mutex
 	queries []string
 	err     error
 }
@@ -33,7 +35,11 @@ func (m *mockUp) Query(_ context.Context, msg *dns.Msg) (*dns.Msg, error) {
 	if len(msg.Question) > 0 {
 		name = msg.Question[0].Name
 	}
+	// Guarded: handlers run concurrently, so tests that
+	// serve queries in parallel race without the lock.
+	m.mu.Lock()
 	m.queries = append(m.queries, name)
+	m.mu.Unlock()
 	r := new(dns.Msg)
 	r.SetReply(msg)
 	r.Rcode = m.rcode
@@ -45,6 +51,13 @@ func (m *mockUp) Query(_ context.Context, msg *dns.Msg) (*dns.Msg, error) {
 }
 
 func (m *mockUp) String() string { return "mock" }
+
+// recorded returns a snapshot of the queries received so far.
+func (m *mockUp) recorded() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.queries...)
+}
 
 func newPipeline(t *testing.T, ups map[string]upstream.Upstream, def upstream.Upstream) *Pipeline {
 	t.Helper()
@@ -70,11 +83,12 @@ func TestRouting(t *testing.T) {
 	if resp.Rcode != dns.RcodeSuccess {
 		t.Fatalf("rcode %d, want %d", resp.Rcode, dns.RcodeSuccess)
 	}
-	if len(proxy.queries) != 1 || proxy.queries[0] != "proxy.example." {
-		t.Fatalf("proxy queries = %v, want [proxy.example.]", proxy.queries)
+	proxyGot, defGot := proxy.recorded(), def.recorded()
+	if len(proxyGot) != 1 || proxyGot[0] != "proxy.example." {
+		t.Fatalf("proxy queries = %v, want [proxy.example.]", proxyGot)
 	}
-	if len(def.queries) != 0 {
-		t.Fatalf("default queries = %v, want none", def.queries)
+	if len(defGot) != 0 {
+		t.Fatalf("default queries = %v, want none", defGot)
 	}
 
 	m2 := new(dns.Msg)
@@ -83,11 +97,12 @@ func TestRouting(t *testing.T) {
 	if resp2 == nil {
 		t.Fatal("resp2 is nil")
 	}
-	if len(proxy.queries) != 1 {
-		t.Fatalf("proxy received %d queries, want 1", len(proxy.queries))
+	proxyGot, defGot = proxy.recorded(), def.recorded()
+	if len(proxyGot) != 1 {
+		t.Fatalf("proxy received %d queries, want 1", len(proxyGot))
 	}
-	if len(def.queries) != 1 || def.queries[0] != "other.example." {
-		t.Fatalf("default queries = %v, want [other.example.]", def.queries)
+	if len(defGot) != 1 || defGot[0] != "other.example." {
+		t.Fatalf("default queries = %v, want [other.example.]", defGot)
 	}
 }
 
@@ -103,8 +118,8 @@ func TestCacheHit(t *testing.T) {
 	if snap.CacheHits != 1 {
 		t.Fatalf("cache hits = %d, want 1", snap.CacheHits)
 	}
-	if len(def.queries) != 1 {
-		t.Fatalf("upstream queries = %d, want 1", len(def.queries))
+	if len(def.recorded()) != 1 {
+		t.Fatalf("upstream queries = %d, want 1", len(def.recorded()))
 	}
 	if resp.Id != 12345 {
 		t.Fatalf("resp.Id = %d, want original 12345", resp.Id)
@@ -160,8 +175,8 @@ func TestMatchedGroupWithoutUpstreamFallsBackToDefault(t *testing.T) {
 	if resp == nil || resp.Rcode != dns.RcodeSuccess {
 		t.Fatalf("unexpected resp: %+v", resp)
 	}
-	if len(def.queries) != 1 {
-		t.Fatalf("default queries = %v, want 1", def.queries)
+	if len(def.recorded()) != 1 {
+		t.Fatalf("default queries = %v, want 1", def.recorded())
 	}
 	snap := p.stats.Snapshot()
 	if len(snap.LastQueries) != 1 || snap.LastQueries[0].Route != "default" {

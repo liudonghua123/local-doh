@@ -38,8 +38,11 @@ func startServer(t *testing.T, srv *dns.Server) {
 			t.Errorf("activateAndServe: %v", err)
 		}
 	})
-	// Wait for the socket to be ready.
-	time.Sleep(50 * time.Millisecond)
+	// No wait needed: the socket is already bound by
+	// Listen*, so connections succeed immediately; the
+	// client just retries at the transport level if the
+	// first datagram lands before ActivateAndServe pulls
+	// it (udp is datagram-buffered by the OS).
 }
 
 func udpAddr(t *testing.T, srv *dns.Server) string {
@@ -264,8 +267,8 @@ func TestBuildPipelineDisabledCache(t *testing.T) {
 		h.ServeDNS(rw, m)
 		<-rw.msg
 	}
-	if len(def.queries) != 2 {
-		t.Fatalf("upstream queries = %d, want 2 (cache disabled)", len(def.queries))
+	if len(def.recorded()) != 2 {
+		t.Fatalf("upstream queries = %d, want 2 (cache disabled)", len(def.recorded()))
 	}
 	snap := p.Stats().Snapshot()
 	if snap.CacheHits != 0 {
