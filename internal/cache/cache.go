@@ -61,6 +61,11 @@ func (c *Cache) Put(msg *dns.Msg) {
 	if msg == nil || len(msg.Question) == 0 || msg.Rcode != dns.RcodeSuccess {
 		return
 	}
+	// A truncated response is incomplete; caching it
+	// would poison every later answer for this key.
+	if msg.Truncated {
+		return
+	}
 	ttl := minAnswerTTL(msg)
 	if ttl <= 0 {
 		return

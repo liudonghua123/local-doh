@@ -219,6 +219,28 @@ func TestNilUpstreamResponse502(t *testing.T) {
 	}
 }
 
+func TestDoHProtoLabelRecorded(t *testing.T) {
+	// DoH queries must be attributed to proto "doh",
+	// not to the pipeline's default ("udp").
+	p := testPipeline(t)
+	req := httptest.NewRequest("GET", "/resolve?name=proto.example&type=A", nil)
+	rec := httptest.NewRecorder()
+	DohHandler(p).ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	snap := p.Stats().Snapshot()
+	if len(snap.LastQueries) != 1 {
+		t.Fatalf("lastQueries = %+v, want 1 entry", snap.LastQueries)
+	}
+	if q := snap.LastQueries[0]; q.Proto != "doh" {
+		t.Fatalf("proto = %q, want \"doh\"", q.Proto)
+	}
+	if p.Proto != "" {
+		t.Fatalf("Pipeline.Proto = %q, want untouched empty", p.Proto)
+	}
+}
+
 func TestStatusPage(t *testing.T) {
 	p := testPipeline(t)
 	req := httptest.NewRequest("GET", "/", nil)

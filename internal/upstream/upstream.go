@@ -17,6 +17,13 @@ type Upstream interface {
 	String() string
 }
 
+// TCPRequerier is implemented by upstreams that can
+// re-query over TCP. Callers use it to retry a
+// truncated answer over TCP on the TCP listener path.
+type TCPRequerier interface {
+	QueryNet(ctx context.Context, msg *dns.Msg, network string) (*dns.Msg, error)
+}
+
 // New builds an Upstream from a URL: udp://host[:53], dot://host[:853], https://...
 func New(rawURL string, timeout time.Duration) (Upstream, error) {
 	switch {

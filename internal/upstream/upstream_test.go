@@ -11,10 +11,10 @@ import (
 
 func TestNewSchemeDispatch(t *testing.T) {
 	cases := map[string]string{
-		"udp://114.114.114.114:53":  "*upstream.UDPUpstream",
-		"udp://114.114.114.114":     "*upstream.UDPUpstream",
-		"dot://dns.google":          "*upstream.DoTUpstream",
-		"dot://1.1.1.1:853":         "*upstream.DoTUpstream",
+		"udp://114.114.114.114:53":     "*upstream.UDPUpstream",
+		"udp://114.114.114.114":        "*upstream.UDPUpstream",
+		"dot://dns.google":             "*upstream.DoTUpstream",
+		"dot://1.1.1.1:853":            "*upstream.DoTUpstream",
 		"https://dns.google/dns-query": "*upstream.DoHUpstream",
 	}
 	for raw, want := range cases {

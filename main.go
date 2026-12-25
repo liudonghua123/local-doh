@@ -131,6 +131,9 @@ func main() {
 	if err != nil {
 		fatalf("config: %v", err)
 	}
+	for _, w := range cfg.Warnings {
+		fmt.Fprintln(os.Stderr, "warning:", w)
+	}
 	// --udp-addr is documented as the UDP/TCP
 	// listen address; config.Load only maps it to
 	// Listen.UDP, so mirror it to Listen.TCP here.
@@ -213,7 +216,17 @@ func run(cfg *config.Config) {
 	// TUI mode blocks until the user quits; log mode
 	// returns on signal. After either, shut down.
 	if !cfg.NoTUI && (isTerminal(os.Stdout) || isTerminal(os.Stderr)) {
-		_ = ui.RunTUI(func() server.StatsSnapshot { return pipeline.Stats().Snapshot() }, version.Version)
+		_ = ui.RunTUI(ui.Options{
+			GetStats:   func() server.StatsSnapshot { return pipeline.Stats().Snapshot() },
+			ResetStats: pipeline.Stats().Reset,
+			Version:    version.Version,
+			Listeners: []ui.Listener{
+				{Proto: "doh", Addr: cfg.Listen.DoH},
+				{Proto: "dot", Addr: cfg.Listen.DoT},
+				{Proto: "udp", Addr: cfg.Listen.UDP},
+				{Proto: "tcp", Addr: cfg.Listen.TCP},
+			},
+		})
 	} else {
 		sub := pipeline.Stats().Subscribe(subscribeInterval)
 	loop:

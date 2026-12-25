@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 	"local-doh/internal/server"
@@ -120,7 +121,7 @@ func TestPlainLogLineNoANSI(t *testing.T) {
 }
 
 func TestViewEmptySnapshot(t *testing.T) {
-	m := newModel(func() server.StatsSnapshot { return server.StatsSnapshot{} }, "test")
+	m := newModel(Options{Version: "test"})
 	v := m.View()
 	if v == "" {
 		t.Fatal("View should not be empty")
@@ -134,19 +135,125 @@ func TestViewEmptySnapshot(t *testing.T) {
 	if !strings.Contains(v, "[q] quit") {
 		t.Fatalf("View %q missing footer", v)
 	}
+	if !strings.Contains(v, "[c] clear stats") {
+		t.Fatalf("View %q missing clear-stats hint", v)
+	}
 }
 
 func TestViewWithQueries(t *testing.T) {
 	older := server.QueryLog{Time: time.Unix(100, 0), Name: "old.example.", QType: "A", Route: "proxy", Proto: "doh"}
 	newer := server.QueryLog{Time: time.Unix(200, 0), Name: "new.example.", QType: "A", Route: "proxy", Proto: "doh"}
-	m := newModel(func() server.StatsSnapshot {
-		return server.StatsSnapshot{Total: 2, Hits: 2, LastQueries: []server.QueryLog{older, newer}}
-	}, "v1")
+	m := newModel(Options{
+		Version: "v1",
+		GetStats: func() server.StatsSnapshot {
+			return server.StatsSnapshot{Total: 2, Hits: 2, LastQueries: []server.QueryLog{older, newer}}
+		},
+	})
 	v := stripANSI(m.View())
-	if !strings.Contains(v, "total 2 | hits 2") {
+	if !strings.Contains(v, "total 2") {
 		t.Fatalf("View %q missing counters", v)
+	}
+	if !strings.Contains(v, "hits/misses  2/0") {
+		t.Fatalf("View %q missing hits/misses line", v)
 	}
 	if strings.Index(v, "new.example.") > strings.Index(v, "old.example.") {
 		t.Fatalf("View %q should list newest first", v)
 	}
+}
+
+func TestViewListenersAndRates(t *testing.T) {
+	m := newModel(Options{
+		Version: "v1",
+		GetStats: func() server.StatsSnapshot {
+			return server.StatsSnapshot{Total: 10, Hits: 6, Misses: 2, CacheHits: 2}
+		},
+		Listeners: []Listener{
+			{Proto: "doh", Addr: ":443"},
+			{Proto: "udp", Addr: ":53"},
+		},
+	})
+	v := stripANSI(m.View())
+	if !strings.Contains(v, "listeners") {
+		t.Fatalf("View %q missing listeners panel", v)
+	}
+	if !strings.Contains(v, "doh  :443  up") {
+		t.Fatalf("View %q missing doh listener line", v)
+	}
+	if !strings.Contains(v, "udp  :53  up") {
+		t.Fatalf("View %q missing udp listener line", v)
+	}
+	// hit rate: 6/8 = 75%; cache rate: 2/10 = 20%
+	if !strings.Contains(v, "75%") {
+		t.Fatalf("View %q missing hit rate percent", v)
+	}
+	if !strings.Contains(v, "20%") {
+		t.Fatalf("View %q missing cache rate percent", v)
+	}
+}
+
+func TestRatioBar(t *testing.T) {
+	cases := []struct {
+		count, total, width uint64
+		want                string
+	}{
+		{0, 10, 4, "----"},
+		{10, 10, 4, "####"},
+		{5, 10, 4, "##--"},
+		{1, 100, 4, "#---"}, // at least one '#'
+		{7, 0, 4, "----"},   // total 0
+		{7, 7, 4, "####"},   // count == total
+	}
+	for _, c := range cases {
+		if got := ratioBar(c.count, c.total, c.width); got != c.want {
+			t.Errorf("ratioBar(%d,%d,%d) = %q, want %q", c.count, c.total, c.width, got, c.want)
+		}
+	}
+}
+
+func TestUpdateQPSFromTick(t *testing.T) {
+	total := uint64(5)
+	m := newModel(Options{GetStats: func() server.StatsSnapshot {
+		return server.StatsSnapshot{Total: total}
+	}})
+	m.total = 2
+	updated, _ := m.Update(tickMsg(time.Now()))
+	nm := updated.(model)
+	if nm.qps != 3 {
+		t.Fatalf("qps = %v, want 3", nm.qps)
+	}
+	if nm.total != 5 {
+		t.Fatalf("total = %d, want 5", nm.total)
+	}
+}
+
+func TestUpdateQPSAfterReset(t *testing.T) {
+	// Total dropped between ticks (stats were reset):
+	// qps must not go negative.
+	total := uint64(1)
+	m := newModel(Options{GetStats: func() server.StatsSnapshot {
+		return server.StatsSnapshot{Total: total}
+	}})
+	m.total = 8
+	updated, _ := m.Update(tickMsg(time.Now()))
+	if nm := updated.(model); nm.qps != 0 {
+		t.Fatalf("qps = %v, want 0 after reset", nm.qps)
+	}
+}
+
+func TestUpdateKeyCResets(t *testing.T) {
+	reset := false
+	m := newModel(Options{
+		ResetStats: func() { reset = true },
+	})
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
+	if !reset {
+		t.Fatal("`c` did not call ResetStats")
+	}
+	if nm := updated.(model); nm.total != 0 || nm.qps != 0 {
+		t.Fatalf("model counters not reset: %+v", nm)
+	}
+
+	// Nil ResetStats must not panic.
+	m2 := newModel(Options{})
+	_, _ = m2.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
 }

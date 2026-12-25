@@ -215,7 +215,7 @@ DNS Name: csp.withgoogle.com
 DNS Name: cu.wikipedia.org
 DNS Name: cv.wikipedia.org
 DNS Name: cy.wikipedia.org
-DNS Name: czh.wikivoyage.orghrome.google.com
+DNS Name: chrome.google.com
 DNS Name: da.m.wikipedia.org
 DNS Name: da.wikipedia.org
 DNS Name: dag.m.wikipedia.org

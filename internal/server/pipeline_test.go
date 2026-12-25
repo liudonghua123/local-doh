@@ -22,6 +22,8 @@ type mockUp struct {
 	mu      sync.Mutex
 	queries []string
 	err     error
+	trunc   bool // reply with Truncated=true
+	tcpOK   bool // when truncated, serve full answer over QueryNet("tcp")
 }
 
 func (m *mockUp) Query(_ context.Context, msg *dns.Msg) (*dns.Msg, error) {
@@ -44,6 +46,35 @@ func (m *mockUp) Query(_ context.Context, msg *dns.Msg) (*dns.Msg, error) {
 	r.SetReply(msg)
 	r.Rcode = m.rcode
 	rr, err := dns.NewRR(dns.Fqdn(name) + " 60 IN A 9.9.9.9")
+	if err == nil {
+		r.Answer = append(r.Answer, rr)
+	}
+	if m.trunc {
+		r.Truncated = true
+		r.Answer = nil
+	}
+	return r, nil
+}
+
+// QueryNet implements upstream.TCPRequerier so the
+// TC-over-TCP requery path can be exercised with a mock.
+func (m *mockUp) QueryNet(_ context.Context, msg *dns.Msg, network string) (*dns.Msg, error) {
+	if network != "tcp" || !m.tcpOK {
+		r := new(dns.Msg)
+		r.SetRcode(msg, dns.RcodeServerFailure)
+		return r, errors.New("mock: tcp not available")
+	}
+	name := ""
+	if len(msg.Question) > 0 {
+		name = msg.Question[0].Name
+	}
+	m.mu.Lock()
+	m.queries = append(m.queries, name+"(tcp)")
+	m.mu.Unlock()
+	r := new(dns.Msg)
+	r.SetReply(msg)
+	r.Rcode = m.rcode
+	rr, err := dns.NewRR(dns.Fqdn(name) + " 60 IN A 8.8.8.8")
 	if err == nil {
 		r.Answer = append(r.Answer, rr)
 	}
@@ -184,6 +215,81 @@ func TestMatchedGroupWithoutUpstreamFallsBackToDefault(t *testing.T) {
 	}
 }
 
+func TestTCRetriedOverTCPOnTCPPath(t *testing.T) {
+	def := &mockUp{rcode: dns.RcodeSuccess, trunc: true, tcpOK: true}
+	p := newPipeline(t, nil, def)
+	m := new(dns.Msg)
+	m.SetQuestion("tctcp.example.", dns.TypeA)
+
+	// TCP listener path: truncated answer is re-queried over TCP.
+	resp := p.handle(context.Background(), m, "tcp")
+	if resp == nil || resp.Truncated {
+		t.Fatalf("expected full TCP answer, got %+v", resp)
+	}
+	if len(resp.Answer) == 0 || resp.Answer[0].(*dns.A).A.String() != "8.8.8.8" {
+		t.Fatalf("answer not from TCP requery: %+v", resp.Answer)
+	}
+	got := def.recorded()
+	if len(got) != 2 || got[0] != "tctcp.example." || got[1] != "tctcp.example.(tcp)" {
+		t.Fatalf("queries = %v, want udp then tcp", got)
+	}
+
+	// DoT listener path behaves the same.
+	def2 := &mockUp{rcode: dns.RcodeSuccess, trunc: true, tcpOK: true}
+	p2 := newPipeline(t, nil, def2)
+	resp2 := p2.handle(context.Background(), m, "dot")
+	if resp2 == nil || resp2.Truncated || len(resp2.Answer) == 0 {
+		t.Fatalf("dot path: expected full answer, got %+v", resp2)
+	}
+}
+
+func TestTCNotRetriedOnUDPPath(t *testing.T) {
+	// The UDP listener keeps the truncated answer:
+	// the client must retry over TCP itself.
+	def := &mockUp{rcode: dns.RcodeSuccess, trunc: true, tcpOK: true}
+	p := newPipeline(t, nil, def)
+	m := new(dns.Msg)
+	m.SetQuestion("tcudp.example.", dns.TypeA)
+	resp := p.handle(context.Background(), m, "udp")
+	if resp == nil || !resp.Truncated {
+		t.Fatalf("expected truncated answer on udp path, got %+v", resp)
+	}
+	if len(def.recorded()) != 1 {
+		t.Fatalf("queries = %v, want single udp query", def.recorded())
+	}
+}
+
+func TestTCRequeryFailureKeepsTruncated(t *testing.T) {
+	// If the TCP requery fails the original truncated
+	// response is returned rather than nothing.
+	def := &mockUp{rcode: dns.RcodeSuccess, trunc: true, tcpOK: false}
+	p := newPipeline(t, nil, def)
+	m := new(dns.Msg)
+	m.SetQuestion("tcfail.example.", dns.TypeA)
+	resp := p.handle(context.Background(), m, "tcp")
+	if resp == nil || !resp.Truncated {
+		t.Fatalf("expected truncated fallback, got %+v", resp)
+	}
+}
+
+func TestTCNotCached(t *testing.T) {
+	// A truncated upstream answer must not poison
+	// the cache: a later query goes upstream again.
+	def := &mockUp{rcode: dns.RcodeSuccess, trunc: true, tcpOK: true}
+	p := newPipeline(t, nil, def)
+	m := new(dns.Msg)
+	m.SetQuestion("tccache.example.", dns.TypeA)
+	p.handle(context.Background(), m, "udp")
+	p.handle(context.Background(), m, "udp")
+	if len(def.recorded()) != 2 {
+		t.Fatalf("queries = %v, want 2 (TC answer not cached)", def.recorded())
+	}
+	snap := p.stats.Snapshot()
+	if snap.CacheHits != 0 {
+		t.Fatalf("cache hits = %d, want 0", snap.CacheHits)
+	}
+}
+
 func TestNilMessageReturnsNil(t *testing.T) {
 	p := newPipeline(t, nil, &mockUp{})
 	if resp := p.Handle(context.Background(), nil); resp != nil {
@@ -215,6 +321,33 @@ func TestStatsRecordAndSnapshot(t *testing.T) {
 	}
 	if snap.LastQueries[0].Proto != "udp" || snap.LastQueries[1].Proto != "cache" {
 		t.Fatalf("protos = %q, %q", snap.LastQueries[0].Proto, snap.LastQueries[1].Proto)
+	}
+}
+
+func TestStatsReset(t *testing.T) {
+	s := NewStats()
+	s.Record("a.com", dns.TypeA, "default", "udp", false, false, 0)
+	s.Record("b.com", dns.TypeA, "default", "udp", false, false, 0)
+	s.IncError()
+	if snap := s.Snapshot(); snap.Total != 2 || len(snap.LastQueries) != 2 {
+		t.Fatalf("pre-reset snapshot = %+v", snap)
+	}
+
+	s.Reset()
+	snap := s.Snapshot()
+	if snap.Total != 0 || snap.Hits != 0 || snap.Misses != 0 ||
+		snap.CacheHits != 0 || snap.Errors != 0 {
+		t.Fatalf("counters not zeroed: %+v", snap)
+	}
+	if len(snap.LastQueries) != 0 {
+		t.Fatalf("lastQueries not cleared: %+v", snap.LastQueries)
+	}
+
+	// Recording continues normally after a reset.
+	s.Record("c.com", dns.TypeA, "default", "udp", false, false, 0)
+	snap = s.Snapshot()
+	if snap.Total != 1 || len(snap.LastQueries) != 1 || snap.LastQueries[0].Name != "c.com" {
+		t.Fatalf("post-reset snapshot = %+v", snap)
 	}
 }
 

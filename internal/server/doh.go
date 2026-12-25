@@ -18,7 +18,16 @@ const (
 	maxBody      = 64 << 10
 )
 
+// protoDoH is the stats protocol label for queries
+// arriving through the DoH HTTP handler. The handlers
+// call Pipeline.handle directly with this constant so
+// the shared Pipeline never needs per-query mutation.
+const protoDoH = "doh"
+
 // DohHandler serves RFC 8484 and Google JSON DoH on /dns-query and /resolve.
+// Queries are recorded in stats with proto "doh" (the handlers
+// thread the label explicitly, like DNSHandler does for the
+// DNS listeners).
 func DohHandler(p *Pipeline) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/dns-query", func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +91,7 @@ func handleWire(w http.ResponseWriter, r *http.Request, p *Pipeline) {
 		http.Error(w, "malformed dns message", http.StatusBadRequest)
 		return
 	}
-	resp := p.Handle(r.Context(), msg)
+	resp := p.handle(r.Context(), msg, protoDoH)
 	if resp == nil {
 		http.Error(w, "upstream failure", http.StatusBadGateway)
 		return
@@ -119,7 +128,7 @@ func handleJSON(w http.ResponseWriter, r *http.Request, p *Pipeline) {
 	if cd := r.URL.Query().Get("cd"); cd == "true" || cd == "1" {
 		msg.CheckingDisabled = true
 	}
-	resp := p.Handle(r.Context(), msg)
+	resp := p.handle(r.Context(), msg, protoDoH)
 	if resp == nil {
 		http.Error(w, "upstream failure", http.StatusBadGateway)
 		return

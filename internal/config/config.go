@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 
 	"gopkg.in/yaml.v3"
@@ -14,6 +16,11 @@ type Config struct {
 	Routes    []RouteConfig   `yaml:"routes"`
 	LogLevel  string          `yaml:"log_level"`
 	NoTUI     bool            `yaml:"no_tui"`
+
+	// Warnings carries non-fatal notices from Load,
+	// e.g. a configured config file that does not
+	// exist. main prints them to stderr.
+	Warnings []string `yaml:"-"`
 }
 
 type ListenConfig struct {
@@ -72,14 +79,24 @@ func defaults() *Config {
 }
 
 // Load merges: defaults <- file <- overrides.
+//
+// A configured cfgPath that does not exist is not an
+// error: Load proceeds with the built-in defaults and
+// appends a notice to cfg.Warnings (the spec asks for
+// "missing config file: use built-in defaults and log a
+// hint"). Any other read or parse error is fatal.
 func Load(cfgPath string, ov Overrides) (*Config, error) {
 	cfg := defaults()
 	if cfgPath != "" {
 		data, err := os.ReadFile(cfgPath)
 		if err != nil {
-			return nil, err
-		}
-		if err := yaml.Unmarshal(data, cfg); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				cfg.Warnings = append(cfg.Warnings,
+					"config file not found, using defaults: "+cfgPath)
+			} else {
+				return nil, err
+			}
+		} else if err := yaml.Unmarshal(data, cfg); err != nil {
 			return nil, err
 		}
 	}

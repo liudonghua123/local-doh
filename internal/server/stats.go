@@ -122,6 +122,18 @@ func (s *Stats) Subscribe(interval time.Duration) <-chan QueryLog {
 	return ch
 }
 
+// Reset zeroes all counters and clears the recent
+// query log (the TUI's `c` key). The subscribe
+// cursor logic tolerates the reset: total drops to
+// 0, so the oldest-retained computation stays
+// consistent for entries recorded afterwards.
+func (s *Stats) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.total, s.hits, s.misses, s.cacheHits, s.errors = 0, 0, 0, 0, 0
+	s.last = nil
+}
+
 // Snapshot returns a copy of the current counters.
 func (s *Stats) Snapshot() StatsSnapshot {
 	s.mu.Lock()

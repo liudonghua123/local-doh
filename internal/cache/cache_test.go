@@ -61,6 +61,16 @@ func TestNegativeNotCached(t *testing.T) {
 	}
 }
 
+func TestTruncatedNotCached(t *testing.T) {
+	c := New(16, 5)
+	m := msgWithTTL(300, "tc.example.")
+	m.Truncated = true
+	c.Put(m)
+	if _, ok := c.Get(Key(m)); ok {
+		t.Fatal("truncated responses must not be cached")
+	}
+}
+
 func TestKeyDistinct(t *testing.T) {
 	a := msgWithTTL(60, "x.example.")
 	b := msgWithTTL(60, "x.example.")

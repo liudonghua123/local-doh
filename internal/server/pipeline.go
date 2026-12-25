@@ -63,7 +63,8 @@ func (p *Pipeline) Handle(ctx context.Context, msg *dns.Msg) *dns.Msg {
 // protocol label recorded in stats ("udp", "tcp", "dot",
 // "doh", or "cache" for cache-served answers); passing it as
 // a parameter keeps the shared Pipeline free of per-query
-// mutation.
+// mutation. On the "tcp" and "dot" paths a truncated
+// upstream answer is re-queried over TCP first.
 func (p *Pipeline) handle(ctx context.Context, msg *dns.Msg, proto string) *dns.Msg {
 	if msg == nil || len(msg.Question) == 0 {
 		return nil
@@ -106,9 +107,41 @@ func (p *Pipeline) handle(ctx context.Context, msg *dns.Msg, proto string) *dns.
 		return resp
 	}
 
+	// On the TCP-family listener paths a truncated
+	// answer is useless to the client: re-ask the
+	// same upstream over TCP (see requeryOverTCP).
+	if proto == "tcp" || proto == "dot" {
+		resp = p.requeryOverTCP(ctx, msg, resp, up)
+	}
+
 	if p.cache != nil {
 		p.cache.Put(resp)
 	}
 	p.stats.Record(name, q.Qtype, route, proto, matched, false, time.Since(start))
 	return resp
+}
+
+// requeryOverTCP retries msg against up over TCP when
+// resp came back truncated. A UDP upstream cannot
+// return the full answer over UDP (RFC 7766 §4.2.1),
+// so the TCP-family listener paths (tcp, dot) call
+// this before handing the response to the client.
+// Any requery failure keeps the original truncated
+// response. The result is never re-cached: the
+// original truncated answer was not, and the retry
+// path deliberately leaves caching to the normal
+// query flow.
+func (p *Pipeline) requeryOverTCP(ctx context.Context, msg, resp *dns.Msg, up upstream.Upstream) *dns.Msg {
+	if !resp.Truncated {
+		return resp
+	}
+	rq, ok := up.(upstream.TCPRequerier)
+	if !ok {
+		return resp
+	}
+	full, err := rq.QueryNet(ctx, msg, "tcp")
+	if err != nil || full == nil {
+		return resp
+	}
+	return full
 }

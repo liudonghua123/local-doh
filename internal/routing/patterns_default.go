@@ -2,7 +2,7 @@ package routing
 
 import "local-doh/internal/config"
 
-// DefaultRoutes is generated from docs/domains.txt (848 entries condensed
+// DefaultRoutes is generated from docs/domains.txt (849 entries condensed
 // into 253 regex patterns). Regenerate with: go run scripts/gen_patterns.go
 func DefaultRoutes() []config.RouteConfig {
 	return []config.RouteConfig{
@@ -78,6 +78,7 @@ func DefaultRoutes() []config.RouteConfig {
 			"^cdn\\.jsdelivr\\.net$",
 			"^cgc-ui-boq-autopush\\.corp\\.google\\.com$",
 			"^chatgpt\\.com$",
+			"^chrome\\.google\\.com$",
 			"^chromewebstore\\.google\\.com$",
 			"^classroom\\.google\\.com$",
 			"^claude\\.ai$",
@@ -89,7 +90,6 @@ func DefaultRoutes() []config.RouteConfig {
 			"^content-autofill\\.googleapis\\.com$",
 			"^copilot\\.microsoft\\.com$",
 			"^csp\\.withgoogle\\.com$",
-			"^czh\\.wikivoyage\\.orghrome\\.google\\.com$",
 			"^desktop\\.docker\\.com$",
 			"^developer\\.android\\.com$",
 			"^developerprofiles-pa\\.clients6\\.google\\.com$",

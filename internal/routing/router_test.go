@@ -57,7 +57,8 @@ func TestDefaultRoutesCover(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"en.wikipedia.org", "www.google.com", "hub.docker.com",
-		"huggingface.co", "claude.ai", "github.com", "chatgpt.com", "cdn.jsdelivr.net"} {
+		"huggingface.co", "claude.ai", "github.com", "chatgpt.com", "cdn.jsdelivr.net",
+		"chrome.google.com", "czh.wikivoyage.org"} {
 		if _, ok := r.Match(d); !ok {
 			t.Errorf("default routes should cover %q", d)
 		}

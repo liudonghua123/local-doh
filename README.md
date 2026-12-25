@@ -53,7 +53,7 @@ local-doh --config config.yaml --doh-addr :8443 --no-tui
 
 ## 路由与上游
 
-默认路由：命中 `docs/domains.regex.txt`（253 条正则，对应 848 个域名）→ `udp://8.8.8.8:53`（组 `proxy`），
+默认路由：命中 `docs/domains.regex.txt`（253 条正则，对应 849 个域名）→ `udp://8.8.8.8:53`（组 `proxy`），
 未命中 → `udp://114.114.114.114:53`。默认列表内置于 `internal/routing/patterns_default.go`；
 配置文件中给出 `routes` 时会完全覆盖默认列表。
 
@@ -72,6 +72,7 @@ local-doh --config config.yaml --doh-addr :8443 --no-tui
 ## TUI 快捷键
 
 - `q` 或 `Ctrl+C` — 退出
+- `c` — 清空统计（计数器归零并清空最近查询）
 
 ## 测试
 

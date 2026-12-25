@@ -65,6 +65,40 @@ func TestOverridesBeatFile(t *testing.T) {
 	}
 }
 
+func TestMissingFileWarnsAndDefaults(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "nope.yaml")
+	cfg, err := Load(p, Overrides{})
+	if err != nil {
+		t.Fatalf("missing config must not error: %v", err)
+	}
+	if len(cfg.Warnings) != 1 {
+		t.Fatalf("warnings = %v, want exactly one", cfg.Warnings)
+	}
+	if cfg.Listen.DoH != ":443" {
+		t.Fatalf("defaults not applied: %+v", cfg.Listen)
+	}
+
+	// No --config at all: no warnings.
+	cfg, err = Load("", Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", cfg.Warnings)
+	}
+}
+
+func TestUnreadableFileStillErrors(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "cdir")
+	if err := os.Mkdir(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p, Overrides{}); err == nil {
+		t.Fatal("expected error when path is a directory")
+	}
+}
+
 func TestFromEnv(t *testing.T) {
 	t.Setenv("LOCAL_DOH_DOH_ADDR", ":7000")
 	t.Setenv("LOCAL_DOH_LOG_LEVEL", "debug")

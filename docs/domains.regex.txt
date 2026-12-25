@@ -69,6 +69,7 @@
 ^cdn\.jsdelivr\.net$
 ^cgc-ui-boq-autopush\.corp\.google\.com$
 ^chatgpt\.com$
+^chrome\.google\.com$
 ^chromewebstore\.google\.com$
 ^classroom\.google\.com$
 ^claude\.ai$
@@ -80,7 +81,6 @@
 ^content-autofill\.googleapis\.com$
 ^copilot\.microsoft\.com$
 ^csp\.withgoogle\.com$
-^czh\.wikivoyage\.orghrome\.google\.com$
 ^desktop\.docker\.com$
 ^developer\.android\.com$
 ^developerprofiles-pa\.clients6\.google\.com$
