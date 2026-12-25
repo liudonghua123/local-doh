@@ -1,0 +1,24 @@
+# local-doh 配置示例
+listen:
+  doh: ":443"
+  dot: ":853"
+  udp: ":53"
+  tcp: ":53"
+tls:
+  cert: "certs/dev.localhost.crt"
+  key: "certs/dev.localhost.key"
+  hosts: ["dev.localhost", "localhost", "127.0.0.1", "::1"]
+cache:
+  enabled: true
+  size: 4096
+  min_ttl: 5
+upstreams:
+  default: "udp://114.114.114.114:53"
+  groups:
+    proxy: "udp://8.8.8.8:53"
+routes:
+  - name: "proxy"
+    patterns:
+      - "(^|\\.)wikipedia\\.org$"
+log_level: "info"
+no_tui: false
