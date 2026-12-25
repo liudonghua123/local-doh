@@ -61,7 +61,7 @@ listen:
   doh: ":443"        # CLI --doh-addr / env LOCAL_DOH_DOH_ADDR
   dot: ":853"        # CLI --dot-addr / env LOCAL_DOH_DOT_ADDR
   udp: ":53"         # CLI --udp-addr / env LOCAL_DOH_UDP_ADDR
-  tcp: ":53"         # 与 udp 同端口复用或独立，默认同 :53
+  tcp: ":53"         # TCP 与 UDP 各自独立监听，默认同端口 :53（标准 DNS 做法）
 tls:
   cert: "certs/dev.localhost.crt"   # 已存在则复用，不存在自动生成
   key:  "certs/dev.localhost.key"
